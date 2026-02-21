@@ -1,227 +1,572 @@
-const STORAGE_KEY = "daily-task-tracker-v1";
-const ALERTED_KEY = "daily-task-alerted-v1";
+const STORE_KEY = "taskforge-pro-v2";
+const ALERT_KEY = "taskforge-alert-v2";
 
-const form = document.getElementById("task-form");
-const taskList = document.getElementById("task-list");
-const alertBox = document.getElementById("alert-box");
-const summary = document.getElementById("summary");
+const state = {
+  tasks: [],
+  projects: ["Personal", "Work", "Health"],
+  filters: {
+    mode: "today",
+    project: "all",
+    search: "",
+    sort: "due",
+  },
+  focus: {
+    remainingSec: 25 * 60,
+    activeTaskId: "",
+    timer: null,
+    running: false,
+  },
+};
 
-function formatToday() {
-  return new Date().toISOString().slice(0, 10);
+const el = {
+  taskForm: document.getElementById("task-form"),
+  projectForm: document.getElementById("project-form"),
+  projectName: document.getElementById("project-name"),
+  projectList: document.getElementById("project-list"),
+  taskProject: document.getElementById("task-project"),
+  taskList: document.getElementById("task-list"),
+  taskTemplate: document.getElementById("task-template"),
+  taskCount: document.getElementById("task-count"),
+  alertBox: document.getElementById("alert-box"),
+  quickStats: document.getElementById("quick-stats"),
+  analytics: document.getElementById("analytics"),
+  viewTitle: document.getElementById("view-title"),
+  viewSubtitle: document.getElementById("view-subtitle"),
+  searchInput: document.getElementById("search-input"),
+  sortSelect: document.getElementById("sort-select"),
+  dueDate: document.getElementById("task-due-date"),
+  dueTime: document.getElementById("task-due-time"),
+  focusTask: document.getElementById("focus-task"),
+  focusTime: document.getElementById("focus-time"),
+  focusStatus: document.getElementById("focus-status"),
+  focusStart: document.getElementById("focus-start"),
+  focusPause: document.getElementById("focus-pause"),
+  focusReset: document.getElementById("focus-reset"),
+};
+
+function uid() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-function getNowMinutes() {
-  const now = new Date();
-  return now.getHours() * 60 + now.getMinutes();
+function now() {
+  return new Date();
 }
 
-function parseDueToMinutes(dueTime) {
-  const [hours, minutes] = dueTime.split(":").map(Number);
-  return hours * 60 + minutes;
+function todayISO() {
+  return now().toISOString().slice(0, 10);
 }
 
-function loadTasks() {
+function toLocalDateTime(dateISO, time) {
+  return new Date(`${dateISO}T${time}:00`);
+}
+
+function minutesToText(mins) {
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (!h) return `${m}m`;
+  if (!m) return `${h}h`;
+  return `${h}h ${m}m`;
+}
+
+function priorityWeight(priority) {
+  return { low: 1, medium: 2, high: 3, critical: 4 }[priority] || 2;
+}
+
+function save() {
+  localStorage.setItem(
+    STORE_KEY,
+    JSON.stringify({ tasks: state.tasks, projects: state.projects, focus: { remainingSec: state.focus.remainingSec } }),
+  );
+}
+
+function load() {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    const raw = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+    state.tasks = Array.isArray(raw.tasks) ? raw.tasks : [];
+    state.projects = Array.isArray(raw.projects) && raw.projects.length ? raw.projects : state.projects;
+    if (raw.focus && Number.isFinite(raw.focus.remainingSec)) {
+      state.focus.remainingSec = raw.focus.remainingSec;
+    }
   } catch {
-    return [];
+    // no-op
   }
 }
 
-function saveTasks(tasks) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+function shouldGenerateRecurring(task) {
+  if (task.repeat === "none") return false;
+  if (!task.completed) return false;
+  if (task.generatedNext) return false;
+  return true;
 }
 
-function loadAlertState() {
-  try {
-    return JSON.parse(localStorage.getItem(ALERTED_KEY) || "{}");
-  } catch {
-    return {};
+function nextOccurrence(task) {
+  const d = new Date(`${task.dueDate}T00:00:00`);
+  if (task.repeat === "daily") d.setDate(d.getDate() + 1);
+  if (task.repeat === "weekly") d.setDate(d.getDate() + 7);
+  if (task.repeat === "weekdays") {
+    d.setDate(d.getDate() + 1);
+    while ([0, 6].includes(d.getDay())) d.setDate(d.getDate() + 1);
+  }
+  return d.toISOString().slice(0, 10);
+}
+
+function maybeSpawnRecurring() {
+  const clones = [];
+  state.tasks.forEach((task) => {
+    if (shouldGenerateRecurring(task)) {
+      clones.push({
+        ...task,
+        id: uid(),
+        dueDate: nextOccurrence(task),
+        completed: false,
+        completedAt: null,
+        generatedNext: false,
+        createdAt: now().toISOString(),
+      });
+      task.generatedNext = true;
+    }
+  });
+  if (clones.length) {
+    state.tasks.push(...clones);
+    save();
   }
 }
 
-function saveAlertState(state) {
-  localStorage.setItem(ALERTED_KEY, JSON.stringify(state));
+function renderProjects() {
+  el.taskProject.innerHTML = state.projects.map((p) => `<option value="${p}">${p}</option>`).join("");
+
+  const pills = [
+    `<li><button type="button" class="pill ${state.filters.project === "all" ? "active" : ""}" data-project="all">All</button></li>`,
+    ...state.projects.map(
+      (p) => `<li><button type="button" class="pill ${state.filters.project === p ? "active" : ""}" data-project="${p}">${p}</button></li>`,
+    ),
+  ];
+  el.projectList.innerHTML = pills.join("");
 }
 
-function requestNotificationPermission() {
-  if ("Notification" in window && Notification.permission === "default") {
-    Notification.requestPermission();
+function renderFocusTaskOptions(tasks) {
+  const options = [`<option value="">Select task</option>`];
+  tasks.filter((t) => !t.completed).forEach((task) => options.push(`<option value="${task.id}">${task.title}</option>`));
+  el.focusTask.innerHTML = options.join("");
+  el.focusTask.value = state.focus.activeTaskId;
+}
+
+function taskOverdue(task) {
+  return !task.completed && toLocalDateTime(task.dueDate, task.dueTime) < now();
+}
+
+function inThisWeek(task) {
+  const dt = toLocalDateTime(task.dueDate, task.dueTime);
+  const n = now();
+  const start = new Date(n);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 7);
+  return dt >= start && dt < end;
+}
+
+function applyFilters(tasks) {
+  const mode = state.filters.mode;
+  const search = state.filters.search.toLowerCase();
+
+  return tasks.filter((task) => {
+    if (state.filters.project !== "all" && task.project !== state.filters.project) return false;
+
+    if (search) {
+      const hay = `${task.title} ${task.notes || ""} ${(task.tags || []).join(" ")}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+
+    if (mode === "today" && task.dueDate !== todayISO()) return false;
+    if (mode === "week" && !inThisWeek(task)) return false;
+    if (mode === "overdue" && !taskOverdue(task)) return false;
+    if (mode === "done" && !task.completed) return false;
+    if (mode === "all" && task.completed) return false;
+    return true;
+  });
+}
+
+function sortTasks(tasks) {
+  const sort = state.filters.sort;
+  return [...tasks].sort((a, b) => {
+    if (sort === "priority") return priorityWeight(b.priority) - priorityWeight(a.priority);
+    if (sort === "estimate") return b.estimate - a.estimate;
+    if (sort === "created") return new Date(b.createdAt) - new Date(a.createdAt);
+    return toLocalDateTime(a.dueDate, a.dueTime) - toLocalDateTime(b.dueDate, b.dueTime);
+  });
+}
+
+function renderBoard() {
+  maybeSpawnRecurring();
+  const filtered = sortTasks(applyFilters(state.tasks));
+
+  el.taskCount.textContent = `${filtered.length} tasks visible`;
+  el.taskList.innerHTML = "";
+
+  if (!filtered.length) {
+    el.taskList.innerHTML = `<li class="muted">No tasks in this view. Create one or change filters.</li>`;
+  }
+
+  filtered.forEach((task) => {
+    const frag = el.taskTemplate.content.cloneNode(true);
+    const root = frag.querySelector(".task-item");
+
+    root.dataset.id = task.id;
+    if (task.completed) root.classList.add("done");
+    if (taskOverdue(task)) root.classList.add("overdue");
+
+    const checkbox = frag.querySelector('input[data-action="toggle"]');
+    checkbox.checked = task.completed;
+    checkbox.dataset.id = task.id;
+
+    frag.querySelector(".task-title").textContent = task.title;
+    const chip = frag.querySelector(".priority-chip");
+    chip.textContent = task.priority.toUpperCase();
+    chip.style.borderColor = task.priority === "critical" ? "#dc2626" : "#475569";
+
+    const meta = frag.querySelector(".meta-row");
+    meta.textContent = `${task.project} • Due ${task.dueDate} ${task.dueTime} • Est ${minutesToText(task.estimate)} • Repeat: ${task.repeat}`;
+
+    const notes = frag.querySelector(".notes");
+    notes.textContent = task.notes || "";
+    if (!task.notes) notes.style.display = "none";
+
+    const tags = frag.querySelector(".tags");
+    tags.innerHTML = (task.tags || []).map((tag) => `<span>#${tag}</span>`).join("");
+
+    frag.querySelectorAll("button[data-action]").forEach((btn) => {
+      btn.dataset.id = task.id;
+    });
+
+    el.taskList.appendChild(frag);
+  });
+
+  renderFocusTaskOptions(filtered);
+}
+
+function computeStats() {
+  const total = state.tasks.length;
+  const done = state.tasks.filter((t) => t.completed).length;
+  const overdue = state.tasks.filter(taskOverdue).length;
+  const today = state.tasks.filter((t) => t.dueDate === todayISO()).length;
+  const remainingMin = state.tasks.filter((t) => !t.completed).reduce((acc, t) => acc + t.estimate, 0);
+
+  return { total, done, overdue, today, remainingMin };
+}
+
+function renderStats() {
+  const s = computeStats();
+  el.quickStats.innerHTML = [
+    ["Total Tasks", s.total],
+    ["Today", s.today],
+    ["Completed", s.done],
+    ["Overdue", s.overdue],
+    ["Remaining Effort", minutesToText(s.remainingMin)],
+  ]
+    .map(([k, v]) => `<li>${k}: <strong>${v}</strong></li>`)
+    .join("");
+
+  const completion = s.total ? Math.round((s.done / s.total) * 100) : 0;
+  const avgEstimate = s.total ? Math.round(state.tasks.reduce((a, t) => a + t.estimate, 0) / s.total) : 0;
+  const criticalOpen = state.tasks.filter((t) => !t.completed && t.priority === "critical").length;
+
+  el.analytics.innerHTML = [
+    ["Completion Rate", `${completion}%`],
+    ["Avg Estimate", `${avgEstimate} min`],
+    ["Critical Open", criticalOpen],
+    ["Overdue Load", s.overdue],
+  ]
+    .map(([k, v]) => `<li><span>${k}</span><strong>${v}</strong></li>`)
+    .join("");
+
+  if (s.overdue > 0) {
+    el.alertBox.className = "alert warn";
+    el.alertBox.textContent = `Alert: ${s.overdue} overdue task(s). Prioritize these immediately.`;
+    triggerDailyOverdueNotification(s.overdue);
+  } else {
+    el.alertBox.className = "alert ok";
+    el.alertBox.textContent = "Great momentum: no overdue tasks right now.";
   }
 }
 
-function notifyOverdue(count) {
-  const msg = `You have ${count} overdue task${count > 1 ? "s" : ""} pending today.`;
+function triggerDailyOverdueNotification(count) {
+  const key = todayISO();
+  const data = JSON.parse(localStorage.getItem(ALERT_KEY) || "{}");
+  if (data[key]) return;
 
+  const msg = `You still have ${count} overdue task(s).`;
   if ("Notification" in window && Notification.permission === "granted") {
-    new Notification("Daily Task Tracker", { body: msg });
+    new Notification("TaskForge Pro", { body: msg });
   } else {
     window.alert(msg);
   }
+
+  data[key] = true;
+  localStorage.setItem(ALERT_KEY, JSON.stringify(data));
 }
 
-function createTask(title, estimateMinutes, dueTime) {
-  return {
-    id: crypto.randomUUID(),
-    title,
-    estimateMinutes,
-    dueTime,
-    date: formatToday(),
-    completed: false,
-    createdAt: new Date().toISOString(),
+function updateViewMeta() {
+  const map = {
+    today: ["Today", "Focus on today’s execution plan."],
+    week: ["This Week", "Balance near-term workload before deadlines."],
+    all: ["All Active", "All open commitments across projects."],
+    overdue: ["Overdue", "Recover slipping tasks and protect your schedule."],
+    done: ["Completed", "Review completed items and velocity."],
   };
+  const [title, subtitle] = map[state.filters.mode];
+  el.viewTitle.textContent = title;
+  el.viewSubtitle.textContent = subtitle;
 }
 
-function getTodaysTasks(tasks) {
-  const today = formatToday();
-  return tasks.filter((task) => task.date === today);
+function renderModes() {
+  document.querySelectorAll(".mode-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === state.filters.mode);
+  });
 }
 
-function render() {
-  const tasks = loadTasks();
-  const todaysTasks = getTodaysTasks(tasks).sort((a, b) => a.dueTime.localeCompare(b.dueTime));
-  const now = getNowMinutes();
-
-  const pending = todaysTasks.filter((task) => !task.completed);
-  const overdue = pending.filter((task) => parseDueToMinutes(task.dueTime) < now);
-  const totalEstimate = pending.reduce((sum, task) => sum + Number(task.estimateMinutes), 0);
-
-  summary.textContent = `${pending.length} pending • ${totalEstimate} min estimated remaining`;
-
-  if (!todaysTasks.length) {
-    taskList.innerHTML = `<li class="task-meta">No tasks yet for today. Add your first one above.</li>`;
-  } else {
-    taskList.innerHTML = todaysTasks
-      .map((task) => {
-        const isOverdue = !task.completed && parseDueToMinutes(task.dueTime) < now;
-        return `
-          <li class="task-item ${task.completed ? "task-done" : ""} ${isOverdue ? "overdue" : ""}">
-            <input type="checkbox" data-action="toggle" data-id="${task.id}" ${task.completed ? "checked" : ""} aria-label="mark task complete" />
-            <div class="task-main">
-              <strong>${task.title}</strong>
-              <span class="task-meta">
-                Estimate: ${task.estimateMinutes} min · Complete before ${task.dueTime}
-                ${isOverdue ? " · <span style=\"color:#b91c1c;font-weight:600\">Overdue</span>" : ""}
-              </span>
-            </div>
-            <button class="delete-btn" data-action="delete" data-id="${task.id}">Delete</button>
-          </li>
-        `;
-      })
-      .join("");
-  }
-
-  if (overdue.length) {
-    alertBox.classList.add("show");
-    alertBox.innerHTML = `<strong>Alert:</strong> You have ${overdue.length} overdue task${overdue.length > 1 ? "s" : ""} today. Please complete them as soon as possible.`;
-  } else {
-    alertBox.classList.remove("show");
-    alertBox.innerHTML = `<span class="status-ok">Great! You have no overdue tasks right now.</span>`;
-  }
-
-  maybeSendDailyAlert(overdue.length);
+function refreshAll() {
+  renderProjects();
+  renderModes();
+  updateViewMeta();
+  renderBoard();
+  renderStats();
 }
 
-function maybeSendDailyAlert(overdueCount) {
-  if (!overdueCount) {
-    return;
-  }
+function addTask(data) {
+  const tags = String(data.tags || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
 
-  const today = formatToday();
-  const state = loadAlertState();
-
-  if (state[today]) {
-    return;
-  }
-
-  notifyOverdue(overdueCount);
-  state[today] = true;
-  saveAlertState(state);
+  state.tasks.push({
+    id: uid(),
+    title: data.title.trim(),
+    project: data.project,
+    priority: data.priority,
+    estimate: Number(data.estimate),
+    dueDate: data.dueDate,
+    dueTime: data.dueTime,
+    repeat: data.repeat,
+    notes: data.notes.trim(),
+    tags,
+    completed: false,
+    completedAt: null,
+    generatedNext: false,
+    createdAt: now().toISOString(),
+  });
 }
 
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const formData = new FormData(form);
+function cloneTask(id) {
+  const base = state.tasks.find((t) => t.id === id);
+  if (!base) return;
+  state.tasks.push({ ...base, id: uid(), title: `${base.title} (copy)`, completed: false, completedAt: null, createdAt: now().toISOString() });
+}
 
-  const title = String(formData.get("title") || "").trim();
-  const estimate = Number(formData.get("estimate"));
-  const due = String(formData.get("due") || "");
+function snoozeTask(id, minutes = 30) {
+  const t = state.tasks.find((x) => x.id === id);
+  if (!t) return;
+  const dt = toLocalDateTime(t.dueDate, t.dueTime);
+  dt.setMinutes(dt.getMinutes() + minutes);
+  t.dueDate = dt.toISOString().slice(0, 10);
+  t.dueTime = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+}
 
-  if (!title || !estimate || !due) {
-    return;
-  }
+function setDefaultDueInputs() {
+  const d = now();
+  d.setHours(d.getHours() + 2);
+  el.dueDate.value = d.toISOString().slice(0, 10);
+  el.dueTime.value = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
-  const tasks = loadTasks();
-  tasks.push(createTask(title, estimate, due));
-  saveTasks(tasks);
-  form.reset();
+function initFocusTimer() {
+  const renderTime = () => {
+    const mm = Math.floor(state.focus.remainingSec / 60)
+      .toString()
+      .padStart(2, "0");
+    const ss = (state.focus.remainingSec % 60).toString().padStart(2, "0");
+    el.focusTime.textContent = `${mm}:${ss}`;
+  };
 
-  const defaultDue = new Date();
-  defaultDue.setHours(defaultDue.getHours() + 1);
-  document.getElementById("task-due").value = `${String(defaultDue.getHours()).padStart(2, "0")}:${String(defaultDue.getMinutes()).padStart(2, "0")}`;
+  const stop = () => {
+    if (state.focus.timer) clearInterval(state.focus.timer);
+    state.focus.timer = null;
+    state.focus.running = false;
+  };
 
-  render();
-});
+  el.focusStart.addEventListener("click", () => {
+    if (state.focus.running) return;
+    state.focus.activeTaskId = el.focusTask.value;
+    state.focus.running = true;
+    el.focusStatus.textContent = state.focus.activeTaskId ? "Running: focused task selected" : "Running: no task selected";
 
-taskList.addEventListener("click", (event) => {
-  const target = event.target;
-  if (!(target instanceof HTMLElement)) {
-    return;
-  }
+    state.focus.timer = setInterval(() => {
+      state.focus.remainingSec -= 1;
+      renderTime();
+      if (state.focus.remainingSec <= 0) {
+        stop();
+        state.focus.remainingSec = 25 * 60;
+        renderTime();
+        if (state.focus.activeTaskId) {
+          const target = state.tasks.find((t) => t.id === state.focus.activeTaskId);
+          if (target) target.focusSessions = (target.focusSessions || 0) + 1;
+        }
+        save();
+        if ("Notification" in window && Notification.permission === "granted") {
+          new Notification("TaskForge Pro", { body: "Focus session completed." });
+        } else {
+          window.alert("Focus session completed.");
+        }
+        refreshAll();
+      }
+    }, 1000);
+  });
 
-  const action = target.dataset.action;
-  const id = target.dataset.id;
+  el.focusPause.addEventListener("click", () => {
+    stop();
+    el.focusStatus.textContent = "Paused";
+    save();
+  });
 
-  if (!action || !id) {
-    return;
-  }
+  el.focusReset.addEventListener("click", () => {
+    stop();
+    state.focus.remainingSec = 25 * 60;
+    el.focusStatus.textContent = "Idle";
+    renderTime();
+    save();
+  });
 
-  const tasks = loadTasks();
-  const index = tasks.findIndex((task) => task.id === id);
+  renderTime();
+}
 
-  if (index === -1) {
-    return;
-  }
+function bindEvents() {
+  el.taskForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const formData = new FormData(el.taskForm);
+    addTask(Object.fromEntries(formData.entries()));
+    el.taskForm.reset();
+    setDefaultDueInputs();
+    save();
+    refreshAll();
+  });
 
-  if (action === "delete") {
-    tasks.splice(index, 1);
-  }
+  el.projectForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = el.projectName.value.trim();
+    if (!name || state.projects.includes(name)) return;
+    state.projects.push(name);
+    el.projectName.value = "";
+    save();
+    refreshAll();
+  });
 
-  saveTasks(tasks);
-  render();
-});
+  el.projectList.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const project = target.dataset.project;
+    if (!project) return;
+    state.filters.project = project;
+    refreshAll();
+  });
 
-taskList.addEventListener("change", (event) => {
-  const target = event.target;
-  if (!(target instanceof HTMLInputElement) || target.dataset.action !== "toggle") {
-    return;
-  }
+  document.getElementById("view-mode-group").addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const mode = target.dataset.mode;
+    if (!mode) return;
+    state.filters.mode = mode;
+    refreshAll();
+  });
 
-  const id = target.dataset.id;
-  if (!id) {
-    return;
-  }
+  el.searchInput.addEventListener("input", () => {
+    state.filters.search = el.searchInput.value;
+    refreshAll();
+  });
 
-  const tasks = loadTasks();
-  const task = tasks.find((entry) => entry.id === id);
+  el.sortSelect.addEventListener("change", () => {
+    state.filters.sort = el.sortSelect.value;
+    refreshAll();
+  });
 
-  if (!task) {
-    return;
-  }
+  el.taskList.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const action = target.dataset.action;
+    const id = target.dataset.id;
+    if (!action || !id) return;
 
-  task.completed = target.checked;
-  saveTasks(tasks);
-  render();
-});
+    if (action === "delete") state.tasks = state.tasks.filter((t) => t.id !== id);
+    if (action === "clone") cloneTask(id);
+    if (action === "snooze") snoozeTask(id, 30);
+
+    save();
+    refreshAll();
+  });
+
+  el.taskList.addEventListener("change", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement) || target.dataset.action !== "toggle") return;
+    const id = target.dataset.id;
+    if (!id) return;
+
+    const task = state.tasks.find((t) => t.id === id);
+    if (!task) return;
+
+    task.completed = target.checked;
+    task.completedAt = target.checked ? now().toISOString() : null;
+    save();
+    refreshAll();
+  });
+}
+
+function seedIfEmpty() {
+  if (state.tasks.length) return;
+  const baseDate = todayISO();
+  state.tasks.push(
+    {
+      id: uid(),
+      title: "Deep work sprint: roadmap drafting",
+      project: "Work",
+      priority: "high",
+      estimate: 90,
+      dueDate: baseDate,
+      dueTime: "18:00",
+      repeat: "none",
+      notes: "Prepare quarterly strategy draft and review blockers.",
+      tags: ["planning", "strategy"],
+      completed: false,
+      completedAt: null,
+      generatedNext: false,
+      createdAt: now().toISOString(),
+    },
+    {
+      id: uid(),
+      title: "Workout + cooldown",
+      project: "Health",
+      priority: "medium",
+      estimate: 50,
+      dueDate: baseDate,
+      dueTime: "20:00",
+      repeat: "daily",
+      notes: "Strength + mobility.",
+      tags: ["fitness"],
+      completed: false,
+      completedAt: null,
+      generatedNext: false,
+      createdAt: now().toISOString(),
+    },
+  );
+  save();
+}
 
 (function init() {
-  const due = document.getElementById("task-due");
-  const defaultDue = new Date();
-  defaultDue.setHours(defaultDue.getHours() + 1);
-  due.value = `${String(defaultDue.getHours()).padStart(2, "0")}:${String(defaultDue.getMinutes()).padStart(2, "0")}`;
-
-  requestNotificationPermission();
-  render();
-
-  setInterval(render, 60 * 1000);
+  load();
+  seedIfEmpty();
+  setDefaultDueInputs();
+  if ("Notification" in window && Notification.permission === "default") {
+    Notification.requestPermission();
+  }
+  bindEvents();
+  initFocusTimer();
+  refreshAll();
+  setInterval(refreshAll, 60 * 1000);
 })();

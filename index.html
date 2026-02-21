@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TaskForge Pro - Productivity Operating System</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <aside class="sidebar card">
+        <h1>TaskForge Pro</h1>
+        <p class="muted">Your daily planning cockpit</p>
+
+        <section>
+          <h3>Quick Stats</h3>
+          <ul class="stats-list" id="quick-stats"></ul>
+        </section>
+
+        <section>
+          <h3>Projects</h3>
+          <form id="project-form" class="inline-form">
+            <input id="project-name" type="text" maxlength="60" placeholder="New project" required />
+            <button type="submit">+</button>
+          </form>
+          <ul id="project-list" class="pill-list"></ul>
+        </section>
+
+        <section>
+          <h3>View Modes</h3>
+          <div class="stack" id="view-mode-group">
+            <button class="mode-btn" data-mode="today">Today</button>
+            <button class="mode-btn" data-mode="week">This Week</button>
+            <button class="mode-btn" data-mode="all">All Active</button>
+            <button class="mode-btn" data-mode="overdue">Overdue</button>
+            <button class="mode-btn" data-mode="done">Completed</button>
+          </div>
+        </section>
+      </aside>
+
+      <main class="main">
+        <header class="card toolbar">
+          <div>
+            <h2 id="view-title">Today</h2>
+            <p class="muted" id="view-subtitle">Manage tasks, priorities, due windows, and focus sessions.</p>
+          </div>
+          <div class="toolbar-actions">
+            <select id="sort-select">
+              <option value="due">Sort: Due Time</option>
+              <option value="priority">Sort: Priority</option>
+              <option value="estimate">Sort: Estimate</option>
+              <option value="created">Sort: Created</option>
+            </select>
+            <input id="search-input" type="search" placeholder="Search tasks..." />
+          </div>
+        </header>
+
+        <section class="card">
+          <h3>Create Task</h3>
+          <form id="task-form" class="grid-form">
+            <input id="task-title" name="title" type="text" maxlength="140" placeholder="Task title" required />
+            <select id="task-project" name="project"></select>
+            <select id="task-priority" name="priority">
+              <option value="low">Low</option>
+              <option value="medium" selected>Medium</option>
+              <option value="high">High</option>
+              <option value="critical">Critical</option>
+            </select>
+            <input id="task-estimate" name="estimate" type="number" min="5" max="480" step="5" value="30" required />
+            <input id="task-due-date" name="dueDate" type="date" required />
+            <input id="task-due-time" name="dueTime" type="time" required />
+            <select id="task-repeat" name="repeat">
+              <option value="none" selected>No Repeat</option>
+              <option value="daily">Daily</option>
+              <option value="weekdays">Weekdays</option>
+              <option value="weekly">Weekly</option>
+            </select>
+            <input id="task-tags" name="tags" type="text" placeholder="Tags comma-separated" />
+            <textarea id="task-notes" name="notes" rows="2" placeholder="Notes / context"></textarea>
+            <button type="submit">Add Task</button>
+          </form>
+        </section>
+
+        <section class="two-columns">
+          <article class="card">
+            <div class="section-head">
+              <h3>Task Board</h3>
+              <span id="task-count" class="muted"></span>
+            </div>
+            <div id="alert-box" class="alert" aria-live="polite"></div>
+            <ul id="task-list" class="task-list"></ul>
+          </article>
+
+          <article class="card">
+            <h3>Focus Timer</h3>
+            <p class="muted">Run a Pomodoro session tied to your selected task.</p>
+            <select id="focus-task"></select>
+            <div class="focus-display" id="focus-time">25:00</div>
+            <div class="focus-actions">
+              <button id="focus-start" type="button">Start</button>
+              <button id="focus-pause" type="button">Pause</button>
+              <button id="focus-reset" type="button">Reset</button>
+            </div>
+            <small class="muted" id="focus-status">Idle</small>
+
+            <hr />
+
+            <h3>Burn-down Insights</h3>
+            <ul class="analytics" id="analytics"></ul>
+          </article>
+        </section>
+      </main>
+    </div>
+
+    <template id="task-template">
+      <li class="task-item">
+        <div>
+          <input type="checkbox" data-action="toggle" />
+        </div>
+        <div class="task-content">
+          <div class="task-top">
+            <strong class="task-title"></strong>
+            <span class="priority-chip"></span>
+          </div>
+          <div class="meta-row"></div>
+          <p class="notes"></p>
+          <div class="tags"></div>
+        </div>
+        <div class="task-actions">
+          <button data-action="snooze" type="button">+30m</button>
+          <button data-action="clone" type="button">Clone</button>
+          <button data-action="delete" type="button" class="danger">Delete</button>
+        </div>
+      </li>
+    </template>
+
+    <script src="app.js"></script>
+  </body>
+</html>

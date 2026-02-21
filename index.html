@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Daily Task Tracker</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header>
+        <h1>Daily Task Tracker</h1>
+        <p>Plan your day, estimate effort, and get alerted for overdue tasks.</p>
+      </header>
+
+      <section class="card form-card">
+        <h2>Add a Task</h2>
+        <form id="task-form">
+          <label>
+            Task name
+            <input id="task-title" name="title" type="text" maxlength="120" required placeholder="Example: Finish project report" />
+          </label>
+
+          <div class="two-col">
+            <label>
+              Estimated time (minutes)
+              <input id="task-estimate" name="estimate" type="number" min="5" max="720" step="5" required value="30" />
+            </label>
+
+            <label>
+              Complete before
+              <input id="task-due" name="due" type="time" required />
+            </label>
+          </div>
+
+          <button type="submit">Add task</button>
+        </form>
+      </section>
+
+      <section class="card alert-card" id="alert-box" aria-live="polite"></section>
+
+      <section class="card">
+        <div class="section-title">
+          <h2>Today's Tasks</h2>
+          <p id="summary"></p>
+        </div>
+        <ul id="task-list" class="task-list"></ul>
+      </section>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>
